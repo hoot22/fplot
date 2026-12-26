@@ -1,25 +1,17 @@
 #!/usr/bin/env python3
-"""
-fplot — 零依赖函数图像生成器（SVG 输出），为 AI 调用设计。
+"""fplot — 函数图像生成器。零依赖（标准库），输出 SVG 文本 + stdout JSON。
 
-支持四种表达式：
-  y=sin(x)               显式函数
-  x=cos(t), y=sin(t)     参数方程
-  r=1+cos(theta)         极坐标
-  x^2+y^2=1              隐式方程（marching squares）
-
-设计约束：
-  * 只用标准库，python3 就能跑
-  * stdout 只输出 JSON，人看的提示走 stderr
-  * 不读 stdin、不弹窗、不依赖 TTY
-  * 输出 SVG 纯文本，AI 可直接读 / 改 / 嵌入
+表达式：y=sin(x) 显式 | x=cos(t),y=sin(t) 参数 | r=1+cos(theta) 极坐标 | x^2+y^2=1 隐式
 """
 import argparse
 import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 # ---- 表达式环境 -------------------------------------------------------------
 
@@ -45,29 +37,14 @@ def normalize(src):
     return s
 
 
-def compile_fn(src, var):
-    """编译单变量表达式。求值失败返回 nan 而不是抛异常。"""
+def compile_fn(src, *vars):
+    """编译表达式，求值失败返回 nan 而不是抛异常。"""
     code = compile(normalize(src), "<expr>", "eval")
 
-    def fn(v):
+    def fn(*args):
         try:
-            y = eval(code, {"__builtins__": {}}, {**MATH_NS, var: v})
-            y = float(y)
-            return y if math.isfinite(y) else float("nan")
-        except Exception:
-            return float("nan")
-
-    return fn
-
-
-def compile_fn2(src):
-    """编译二元表达式 F(x, y)，用于隐式方程。"""
-    code = compile(normalize(src), "<expr>", "eval")
-
-    def fn(x, y):
-        try:
-            v = eval(code, {"__builtins__": {}}, {**MATH_NS, "x": x, "y": y})
-            v = float(v)
+            v = float(eval(code, {"__builtins__": {}},
+                            {**MATH_NS, **dict(zip(vars, args))}))
             return v if math.isfinite(v) else float("nan")
         except Exception:
             return float("nan")
@@ -119,8 +96,20 @@ def detect(spec):
 
 # ---- 采样 -------------------------------------------------------------------
 
-def finite_or_none(v):
-    return v if isinstance(v, float) and math.isfinite(v) else None
+
+def collect_segments(pts):
+    """把带 None 断点的点序列拆成若干连续段。"""
+    segs, seg = [], []
+    for p in pts:
+        if p is None:
+            if seg:
+                segs.append(seg)
+                seg = []
+        else:
+            seg.append(p)
+    if seg:
+        segs.append(seg)
+    return segs
 
 
 def _refine(fn, xa, ya, xb, yb, depth, thr, out):
@@ -159,53 +148,27 @@ def sample_explicit(expr, x0, x1, n):
             pts.extend(buf)
         pts.append((xb, yb))
 
-    seg, segs = [], []
-    for x, y in pts:
-        if not math.isfinite(y):
-            if seg:
-                segs.append(seg)
-                seg = []
-            continue
-        seg.append((x, y))
-    if seg:
-        segs.append(seg)
-    return segs
+    return collect_segments((x, y) if math.isfinite(y) else None for x, y in pts)
 
 
 def sample_parametric(xexpr, yexpr, t0, t1, n):
     fx, fy = compile_fn(xexpr, "t"), compile_fn(yexpr, "t")
-    seg, segs = [], []
-    step = (t1 - t0) / (n - 1)
+    pts = []
     for i in range(n):
-        t = t0 + i * step
-        x, y = finite_or_none(fx(t)), finite_or_none(fy(t))
-        if x is None or y is None:
-            if seg:
-                segs.append(seg)
-                seg = []
-            continue
-        seg.append((x, y))
-    if seg:
-        segs.append(seg)
-    return segs
+        t = t0 + i * (t1 - t0) / (n - 1)
+        x, y = fx(t), fy(t)
+        pts.append((x, y) if math.isfinite(x) and math.isfinite(y) else None)
+    return collect_segments(pts)
 
 
 def sample_polar(rexpr, t0, t1, n):
     fr = compile_fn(rexpr, "theta")
-    seg, segs = [], []
-    step = (t1 - t0) / (n - 1)
+    pts = []
     for i in range(n):
-        th = t0 + i * step
-        r = finite_or_none(fr(th))
-        if r is None:
-            if seg:
-                segs.append(seg)
-                seg = []
-            continue
-        seg.append((r * math.cos(th), r * math.sin(th)))
-    if seg:
-        segs.append(seg)
-    return segs
+        th = t0 + i * (t1 - t0) / (n - 1)
+        r = fr(th)
+        pts.append((r * math.cos(th), r * math.sin(th)) if math.isfinite(r) else None)
+    return collect_segments(pts)
 
 
 def sample_implicit(expr, x0, x1, y0, y1, nx=180):
@@ -213,7 +176,7 @@ def sample_implicit(expr, x0, x1, y0, y1, nx=180):
 
     不追求把线段接成闭环，密度够高时视觉上是连续的。
     """
-    f = compile_fn2(expr)
+    f = compile_fn(expr, "x", "y")
     ny = max(40, int(nx * (y1 - y0) / max(1e-9, (x1 - x0))))
     ny = min(ny, 260)
     dx, dy = (x1 - x0) / nx, (y1 - y0) / ny
@@ -263,6 +226,22 @@ def sample_implicit(expr, x0, x1, y0, y1, nx=180):
     return segs
 
 
+def bisect_root(f, lo, hi, flo, iters=60):
+    """已知 f(lo)、f(hi) 异号，二分求根。f 返回 nan 时中止。"""
+    for _ in range(iters):
+        mid = 0.5 * (lo + hi)
+        if mid == lo or mid == hi:
+            break
+        fm = f(mid)
+        if not math.isfinite(fm):
+            break
+        if flo * fm <= 0:
+            hi = mid
+        else:
+            lo, flo = mid, fm
+    return 0.5 * (lo + hi)
+
+
 # ---- 标注检测 ---------------------------------------------------------------
 
 def _fmt_num(v):
@@ -287,19 +266,7 @@ def find_zeros(segs, max_marks, fn=None):
                 t = y1 / (y1 - y2)
                 out.append((x1 + t * (x2 - x1), 0.0))
             else:
-                lo, hi, flo = x1, x2, y1
-                for _ in range(60):
-                    mid = 0.5 * (lo + hi)
-                    if mid == lo or mid == hi:
-                        break
-                    fm = fn(mid)
-                    if not math.isfinite(fm):
-                        break
-                    if flo * fm <= 0:
-                        hi = mid
-                    else:
-                        lo, flo = mid, fm
-                xr = 0.5 * (lo + hi)
+                xr = bisect_root(fn, x1, x2, y1)
                 out.append((xr if abs(xr) > 1e-12 else 0.0, 0.0))
             if len(out) >= max_marks:
                 return out
@@ -321,20 +288,7 @@ def find_extrema(segs, max_marks, fn=None):
             kind = "max" if y1 > y0 else "min"
             if fn is not None and x2 > x0:
                 h = max((x2 - x0) / 1000.0, 1e-9)
-                lo, hi = x0, x2
-                dlo = _deriv(fn, lo, h)
-                for _ in range(60):
-                    mid = 0.5 * (lo + hi)
-                    if mid == lo or mid == hi:
-                        break
-                    dm = _deriv(fn, mid, h)
-                    if not math.isfinite(dm):
-                        break
-                    if dlo * dm <= 0:
-                        hi = mid
-                    else:
-                        lo, dlo = mid, dm
-                xv = 0.5 * (lo + hi)
+                xv = bisect_root(lambda z: _deriv(fn, z, h), x0, x2, _deriv(fn, x0, h))
                 yv = fn(xv)
                 if not math.isfinite(yv):
                     xv, yv = x1, y1
@@ -377,17 +331,7 @@ def find_crossings(series, x0, x1, max_marks):
         x = x0 + i * step
         cur = d(x)
         if math.isfinite(prev_d) and math.isfinite(cur) and prev_d * cur < 0:
-            lo, hi, flo = prev_x, x, prev_d
-            for _ in range(40):
-                mid = 0.5 * (lo + hi)
-                fm = d(mid)
-                if not math.isfinite(fm):
-                    break
-                if flo * fm <= 0:
-                    hi = mid
-                else:
-                    lo, flo = mid, fm
-            xr = 0.5 * (lo + hi)
+            xr = bisect_root(d, prev_x, x, prev_d, 40)
             yr = a(xr)
             if math.isfinite(yr):
                 out.append((xr, yr))
@@ -399,19 +343,14 @@ def find_crossings(series, x0, x1, max_marks):
 
 # ---- 范围计算 ---------------------------------------------------------------
 
-def quantile(vals, q):
-    if not vals:
-        return 0.0
-    s = sorted(vals)
-    i = min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))
-    return s[i]
-
-
 def auto_axis(vals, q=0.02):
     """分位数裁剪 + padding。避免 1/x 这类被渐近线撑爆视野。"""
     if not vals:
         return -1.0, 1.0
-    lo, hi = quantile(vals, q), quantile(vals, 1 - q)
+    s = sorted(vals)
+    n1 = len(s) - 1
+    lo = s[min(n1, max(0, int(round(q * n1))))]
+    hi = s[min(n1, max(0, int(round((1 - q) * n1))))]
     if hi - lo < 1e-9:
         c = lo
         pad = max(1.0, abs(c) * 0.2)
@@ -472,6 +411,12 @@ def fmt(v):
 
 def esc(t):
     return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def fail(msg, code=2):
+    """输出错误 JSON 并返回退出码。"""
+    print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False), flush=True)
+    return code
 
 
 # ---- SVG --------------------------------------------------------------------
@@ -554,17 +499,17 @@ def luminance(hexcolor):
 
 def build_svg(series, x0, x1, y0, y1, opts):
     """渲染。bare 模式关掉坐标系与图例，只留图形本身（可当示意图用）。"""
-    bare = getattr(opts, "bare", False)
-    w, h = getattr(opts, "canvas", (W, H))
+    bare = opts.bare
+    w, h = opts.canvas
     m = 18 if bare else M
-    show_legend = not (bare or getattr(opts, "no_legend", False))
-    show_axes = not (bare or getattr(opts, "no_axes", False))
+    show_legend = not (bare or opts.no_legend)
+    show_axes = not (bare or opts.no_axes)
     show_grid = show_axes and not opts.no_grid
 
     legend_h = (21 * len(series) + 8) if show_legend else 0
     top = m + legend_h
     pw, ph = w - 2 * m, h - top - m
-    pal = (getattr(opts, "colors", None) or COLORS)
+    pal = opts.colors or COLORS
 
     if opts.equal:
         sx_, sy_ = pw / (x1 - x0), ph / (y1 - y0)
@@ -583,7 +528,7 @@ def build_svg(series, x0, x1, y0, y1, opts):
          f'viewBox="0 0 {w} {h}" role="img">',
          '<defs><clipPath id="plot"><rect x="%d" y="%d" width="%d" height="%d"/>'
          '</clipPath></defs>' % (m, top, pw, ph)]
-    if not getattr(opts, "transparent", False):
+    if not opts.transparent:
         o.append(f'<rect width="{w}" height="{h}" fill="#ffffff"/>')
 
     xt, yt = nice_ticks(x0, x1), nice_ticks(y0, y1)
@@ -629,8 +574,8 @@ def build_svg(series, x0, x1, y0, y1, opts):
             if len(run) > 1:
                 o.append(_path(run, color))
 
-    _draw_arrows(o, getattr(opts, "arrows", None) or [], sx, sy)
-    _draw_marks(o, getattr(opts, "marks", None) or [], sx, sy, pw, ph, top, m)
+    _draw_arrows(o, opts.arrows, sx, sy)
+    _draw_marks(o, opts.marks, sx, sy, pw, ph, top, m)
 
     if show_legend:
         ly = m + 14
@@ -706,13 +651,16 @@ def _draw_marks(o, marks, sx, sy, pw, ph, top, margin):
                 break
             box = (tx, box[1] - 15, tw, 14)
         placed.append(box)
-        # 先描一圈白边再填色：标签压在曲线上也能读清，比 paint-order 兼容性好
-        ty = f"{box[1] + 11:.2f}"
-        o.append(f'<text x="{tx:.2f}" y="{ty}" fill="#ffffff" stroke="#ffffff" '
-                 f'stroke-width="3.2" stroke-linejoin="round" font-size="11" '
-                 f'font-weight="600" {FONT}>{txt}</text>')
-        o.append(f'<text x="{tx:.2f}" y="{ty}" fill="{col}" font-size="11" '
-                 f'font-weight="600" {FONT}>{txt}</text>')
+        _label(o, tx, box[1] + 11, txt, col)
+
+
+def _label(o, x, y, txt, col):
+    """标签：先描白边再填色，压在曲线上也能读清，比 paint-order 兼容性好。"""
+    o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="#ffffff" stroke="#ffffff" '
+             f'stroke-width="3.2" stroke-linejoin="round" font-size="11" '
+             f'font-weight="600" {FONT}>{txt}</text>')
+    o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="{col}" font-size="11" '
+             f'font-weight="600" {FONT}>{txt}</text>')
 
 
 def _draw_arrows(o, arrows, sx, sy):
@@ -835,9 +783,9 @@ def collect_marks(series, opts, x0, x1):
         marks.append({"type": "point", "x": px, "y": py,
                       "color": "#1d1d1f", "label": label})
 
-    for spec in getattr(opts, "dot", []) or []:
+    for spec in opts.dot:
         marks.append(parse_dot_spec(spec, "dot"))
-    for spec in getattr(opts, "ring", []) or []:
+    for spec in opts.ring:
         marks.append(parse_dot_spec(spec, "ring"))
 
     if len(marks) > opts.max_marks:
@@ -876,6 +824,41 @@ def fix_argv(argv):
         out.append(t)
         i += 1
     return out
+
+
+def parse_size(s):
+    mt = re.fullmatch(r"\s*(\d+)\s*[xX×]\s*(\d+)\s*", s)
+    if not mt:
+        raise ValueError(f"--size 需形如 800x600，收到 {s!r}")
+    cw, ch = int(mt.group(1)), int(mt.group(2))
+    if not (100 <= cw <= 4000 and 100 <= ch <= 4000):
+        raise ValueError("--size 宽高需在 100~4000 之间")
+    return cw, ch
+
+
+def parse_palette(raw, overrides):
+    """全局调色板 + 按索引覆盖。"""
+    pal = None
+    if raw:
+        pal = [parse_color(c) for c in split_colors(raw)]
+        if not pal:
+            raise ValueError("--colors 为空")
+    for item in overrides:
+        if "=" not in item:
+            raise ValueError(f"--color 需形如 0=red，收到 {item!r}")
+        idx_s, col_s = item.split("=", 1)
+        try:
+            idx = int(idx_s)
+        except ValueError:
+            raise ValueError(f"--color 的索引须为整数，收到 {idx_s!r}")
+        if idx < 0:
+            raise ValueError("--color 索引从 0 开始，不接受负数")
+        if pal is None:
+            pal = list(COLORS)
+        while len(pal) <= idx:
+            pal.append(COLORS[len(pal) % len(COLORS)])
+        pal[idx] = parse_color(col_s)
+    return pal
 
 
 def build_series(spec, opts):
@@ -958,71 +941,26 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
         args.domain = parse_span(args.domain, "--domain") if args.domain else None
         args.yrange = parse_span(args.y_range, "--range") if args.y_range else None
         args.t = parse_span(args.t, "--t") if args.t else None
+        args.canvas = parse_size(args.size) if args.size else (W, H)
+        args.colors = parse_palette(args.colors_raw, args.color)
     except ValueError as ex:
-        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False), flush=True)
-        return 2
-
-    args.canvas = (W, H)
-    if args.size:
-        mt = re.fullmatch(r"\s*(\d+)\s*[xX×]\s*(\d+)\s*", args.size)
-        if not mt:
-            print(json.dumps({"ok": False, "error": f"--size 需形如 800x600，收到 {args.size!r}"},
-                             ensure_ascii=False), flush=True)
-            return 2
-        cw, ch = int(mt.group(1)), int(mt.group(2))
-        if not (100 <= cw <= 4000 and 100 <= ch <= 4000):
-            print(json.dumps({"ok": False, "error": "--size 宽高需在 100~4000 之间"},
-                             ensure_ascii=False), flush=True)
-            return 2
-        args.canvas = (cw, ch)
+        return fail(str(ex))
 
     if args.bare and not args.no_equal:
         args.equal = True
-
-    # 颜色：全局调色板 + 按索引覆盖
-    args.colors = None
-    try:
-        if args.colors_raw:
-            args.colors = [parse_color(c) for c in split_colors(args.colors_raw)]
-            if not args.colors:
-                raise ValueError("--colors 为空")
-        for item in args.color:
-            if "=" not in item:
-                raise ValueError(f"--color 需形如 0=red，收到 {item!r}")
-            idx_s, col_s = item.split("=", 1)
-            try:
-                idx = int(idx_s)
-            except ValueError:
-                raise ValueError(f"--color 的索引须为整数，收到 {idx_s!r}")
-            if idx < 0:
-                raise ValueError("--color 索引从 0 开始，不接受负数")
-            if args.colors is None:
-                args.colors = list(COLORS)
-            while len(args.colors) <= idx:
-                args.colors.append(COLORS[len(args.colors) % len(COLORS)])
-            args.colors[idx] = parse_color(col_s)
-    except ValueError as ex:
-        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False), flush=True)
-        return 2
 
     series = []
     for spec in args.exprs:
         try:
             series.append(build_series(spec, args))
         except SyntaxError as ex:
-            print(json.dumps({"ok": False, "error": f"{spec!r} 语法错误: {ex}"},
-                             ensure_ascii=False), flush=True)
-            return 2
+            return fail(f"{spec!r} 语法错误: {ex}")
         except Exception as ex:
-            print(json.dumps({"ok": False, "error": f"{spec!r} 求值失败: {ex}"},
-                             ensure_ascii=False), flush=True)
-            return 2
+            return fail(f"{spec!r} 求值失败: {ex}")
 
     if not any(s["segments"] for s in series):
-        print(json.dumps({"ok": False, "error": "所有表达式在给定范围内都没有实数值；检查 --domain / --range，"
-                               "以及 log/sqrt 的参数是否落在定义域外"},
-                         ensure_ascii=False), flush=True)
-        return 3
+        return fail("所有表达式在给定范围内都没有实数值；检查 --domain / --range，"
+                    "以及 log/sqrt 的参数是否落在定义域外", 3)
 
     # 颜色可用性检查：白底上的浅色线几乎不可见，直接提醒而不是等用户发现
     pal = args.colors or COLORS
@@ -1045,24 +983,16 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
 
     try:
         args.marks = collect_marks(series, args, x0, x1)
-    except ValueError as ex:
-        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False), flush=True)
-        return 2
-    try:
         args.arrows = [parse_arrow_spec(sp) for sp in args.arrow]
     except ValueError as ex:
-        print(json.dumps({"ok": False, "error": str(ex)}, ensure_ascii=False), flush=True)
-        return 2
+        return fail(str(ex))
     svg, box = build_svg(series, x0, x1, y0, y1, args)
 
     # 自检：不合法的 SVG 对 AI 是静默失败，宁可这里就报错
     try:
-        import xml.etree.ElementTree as ET
         ET.fromstring(svg)
     except ET.ParseError as ex:
-        print(json.dumps({"ok": False, "error": f"生成结果非法: {ex}"},
-                         ensure_ascii=False), flush=True)
-        return 3
+        return fail(f"生成结果非法: {ex}", 3)
 
     out = os.path.abspath(args.out)
     if os.path.dirname(out):
@@ -1072,8 +1002,6 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
 
     png_path = None
     if args.png:
-        import shutil
-        import subprocess
         png = os.path.splitext(out)[0] + ".png"
         if shutil.which("rsvg-convert"):
             subprocess.run(["rsvg-convert", "-w", str(args.canvas[0] * 2), out, "-o", png],
