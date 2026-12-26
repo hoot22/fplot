@@ -122,6 +122,15 @@ def parse_dot_spec(spec, kind):
             rest = rest[1:]
         except ValueError:
             pass
+    size = 11.0
+    if rest:                    # 末位是 4~200 的数字就当字号
+        try:
+            v = float(rest[-1])
+        except ValueError:
+            v = None
+        if v is not None and 4 <= v <= 200:
+            size = v
+            rest = rest[:-1]
     color = "#1d1d1f"
     if len(rest) >= 2:          # 末位能解析成颜色就当颜色，否则算标签的一部分
         try:
@@ -135,7 +144,7 @@ def parse_dot_spec(spec, kind):
     if r == 0:
         kind = "text"          # 纯文字：不画点
     return {"type": kind, "x": x, "y": y, "r": r,
-            "color": color, "label": label}
+            "color": color, "label": label, "size": size}
 
 
 def parse_arrow_spec(spec):

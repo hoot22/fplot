@@ -154,31 +154,36 @@ def _draw_marks(o, marks, sx, sy, pw, ph, top, margin):
         label = mk.get("label") or ""
         if not label:
             continue
+        size = mk.get("size", 11)
         txt = esc(label)
-        tw = _text_width(label) + 6
+        tw = (_text_width(label) + 6 if size == 11
+              else _text_width(label) * size / 11.0 + 6)
         if kind == "text":
             tx = px - tw / 2            # 纯文字以坐标为中心
-            ty = py + 4
+            ty = py + (4 if size == 11 else size * 0.36)
         else:
             tx = px + max(8, mk.get("r", 4) + 3)
             if tx + tw > margin + pw - 2:
                 tx = px - tw - 8
-            ty = py - 9
-        box = (tx, ty - 11, tw, 14)
+            ty = py - (9 if size == 11 else size * 0.82)
+        hh = 14 if size == 11 else size + 3
+        box = (tx, ty - (11 if size == 11 else size), tw, hh)
+        step = 15 if size == 11 else hh + 1
         for _ in range(8):
             if not any(_overlap(box, b) for b in placed):
                 break
-            box = (tx, box[1] - 15, tw, 14)
+            box = (tx, box[1] - step, tw, hh)
         placed.append(box)
-        _label(o, tx, box[1] + 11, txt, col)
+        _label(o, tx, box[1] + (11 if size == 11 else size), txt, col, size)
 
 
-def _label(o, x, y, txt, col):
+def _label(o, x, y, txt, col, size=11):
     """标签：先描白边再填色，压在曲线上也能读清，比 paint-order 兼容性好。"""
+    sz = "11" if size == 11 else f"{size:g}"
     o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="#ffffff" stroke="#ffffff" '
-             f'stroke-width="3.2" stroke-linejoin="round" font-size="11" '
+             f'stroke-width="3.2" stroke-linejoin="round" font-size="{sz}" '
              f'font-weight="600" {FONT}>{txt}</text>')
-    o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="{col}" font-size="11" '
+    o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="{col}" font-size="{sz}" '
              f'font-weight="600" {FONT}>{txt}</text>')
 
 
