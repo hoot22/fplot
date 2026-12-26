@@ -35,9 +35,11 @@ python3 -m fplot 'y=sin(x)/x' --domain -20:20 -o /tmp/a.svg --png   # 或用模�
 | `--mark zeros,extrema,crossings,all` | 自动标注，可重复 |
 | `--max-marks N` | 每类标注上限，默认 10 |
 | `--point X,Y[,标签]` | 标注点（小圆点 + 标签） |
-| `--dot X,Y[,R[,标签]]` | 实心点，R 单位 px 默认 4；**R=0 只写文字不画点** |
-| `--ring X,Y[,R[,标签]]` | 空心圆，R 单位 px 默认 6；R=0 同上 |
+| `--dot X,Y[,R[,标签[,颜色]]]` | 实心点，R 单位 px 默认 4；**R=0 只写文字不画点** |
+| `--ring X,Y[,R[,标签[,颜色]]]` | 空心圆，R 单位 px 默认 6；R=0 同上 |
 | `--arrow X1,Y1,X2,Y2[,颜色]` | 带箭头的线段，可重复 |
+| `--line X1,Y1,X2,Y2[,颜色[,线宽[,on,off]]]` | 直线段，支持线宽与虚线 |
+| `--rect X,Y,W,H[,圆角[,描边[,填充]]]` | 矩形（X,Y 左下角），可圆角可填充 |
 | `--png` | 同时导出同名 PNG（需 `rsvg-convert`） |
 | `--data` | JSON 附带采样点 |
 | `--title T` | 右下角标注 |

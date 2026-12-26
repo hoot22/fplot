@@ -40,7 +40,8 @@ def fix_argv(argv):
     argparse 会把以 - 开头的值当成选项，而 AI 几乎总是写 `--domain -5:5`。
     这是调用方最常踩的坑，工具内部消化掉。
     """
-    valued = ("--domain", "--range", "--t", "--point", "--dot", "--ring", "--arrow")
+    valued = ("--domain", "--range", "--t", "--point", "--dot", "--ring", "--arrow",
+              "--line", "--rect")
     out, i = [], 0
     while i < len(argv):
         t = argv[i]
@@ -61,6 +62,54 @@ def parse_size(s):
     if not (100 <= cw <= 4000 and 100 <= ch <= 4000):
         raise ValueError("--size 宽高需在 100~4000 之间")
     return cw, ch
+
+
+def parse_line_spec(spec):
+    """x1,y1,x2,y2[,color[,width[,on,off]]]"""
+    parts = split_colors(spec)
+    if len(parts) < 4:
+        raise ValueError(f"--line 需形如 x1,y1,x2,y2[,颜色[,线宽[,虚线on,off]]]，收到 {spec!r}")
+    try:
+        x1, y1, x2, y2 = (float(parts[i]) for i in range(4))
+    except ValueError:
+        raise ValueError(f"--line 的坐标须为数字，收到 {spec!r}")
+    color, width, dash = "#1d1d1f", 2.0, None
+    rest = parts[4:]
+    if rest:
+        color = parse_color(rest[0])
+        rest = rest[1:]
+    if rest:
+        try:
+            width = float(rest[0])
+        except ValueError:
+            raise ValueError(f"--line 线宽须为数字，收到 {rest[0]!r}")
+        rest = rest[1:]
+    if rest:
+        if len(rest) != 2:
+            raise ValueError("--line 的虚线节距须给两个数字 on,off")
+        dash = (float(rest[0]), float(rest[1]))
+    if width <= 0 or width > 100:
+        raise ValueError(f"--line 线宽须在 0~100 之间，收到 {width}")
+    return {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+            "color": color, "width": width, "dash": dash}
+
+
+def parse_rect_spec(spec):
+    """x,y,w,h[,radius[,stroke[,fill]]]（x,y 为左下角）"""
+    parts = split_colors(spec)
+    if len(parts) < 4:
+        raise ValueError(f"--rect 需形如 x,y,w,h[,圆角[,描边色[,填充色]]]，收到 {spec!r}")
+    try:
+        x, y, w, h = (float(parts[i]) for i in range(4))
+    except ValueError:
+        raise ValueError(f"--rect 的坐标/尺寸须为数字，收到 {spec!r}")
+    if w <= 0 or h <= 0:
+        raise ValueError("--rect 宽高须大于 0")
+    radius = float(parts[4]) if len(parts) > 4 else 0.0
+    stroke = parse_color(parts[5]) if len(parts) > 5 else "#1d1d1f"
+    fill = parse_color(parts[6]) if len(parts) > 6 else None
+    return {"x": x, "y": y, "w": w, "h": h, "r": radius,
+            "stroke": stroke, "fill": fill}
 
 
 def build_series(spec, opts):
@@ -104,7 +153,7 @@ def main(argv=None):
 stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错 / 3 产物非法）。
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("exprs", nargs="+", help="一条或多条表达式")
+    ap.add_argument("exprs", nargs="*", help="一条或多条表达式（也可以只用 --line/--rect/--dot 画示意图）")
     ap.add_argument("-o", "--out", default="plot.svg", help="输出 SVG 路径")
     ap.add_argument("--domain", default=None, help="x 范围 x0:x1（显式默认 -10:10）")
     ap.add_argument("--range", dest="y_range", default=None, help="y 范围 y0:y1，默认自动")
@@ -123,6 +172,10 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
                     help="空心圆，半径 px 默认 6；R=0 只写文字不画点")
     ap.add_argument("--arrow", action="append", default=[], metavar="X1,Y1,X2,Y2[,COLOR]",
                     help="带箭头的线段，从 (X1,Y1) 指向 (X2,Y2)，可指定颜色")
+    ap.add_argument("--line", action="append", default=[], metavar="X1,Y1,X2,Y2[,C[,W[,ON,OFF]]]",
+                    help="直线段：颜色 / 线宽 px / 虚线节距 on,off")
+    ap.add_argument("--rect", action="append", default=[], metavar="X,Y,W,H[,R[,STROKE[,FILL]]]",
+                    help="矩形（X,Y 为左下角），可选圆角半径与填充色")
     ap.add_argument("--max-marks", type=int, default=10, help="每类标注数量上限")
     ap.add_argument("--samples", type=int, default=1200, help="采样点数")
     ap.add_argument("--equal", action="store_true", help="等比例坐标轴（画圆不失真）")
@@ -152,6 +205,10 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
     if args.bare and not args.no_equal:
         args.equal = True
 
+    if not args.exprs and not (args.line or args.rect or args.dot or args.ring
+                               or args.point or args.arrow):
+        return fail("没有可画的内容：给一条表达式，或者 --line / --rect / --dot 等图元")
+
     series = []
     for spec in args.exprs:
         try:
@@ -161,7 +218,7 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
         except Exception as ex:
             return fail(f"{spec!r} 求值失败: {ex}")
 
-    if not any(s["segments"] for s in series):
+    if series and not any(s["segments"] for s in series):
         return fail("所有表达式在给定范围内都没有实数值；检查 --domain / --range，"
                     "以及 log/sqrt 的参数是否落在定义域外", 3)
 
@@ -187,6 +244,8 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
     try:
         args.marks = collect_marks(series, args, x0, x1)
         args.arrows = [parse_arrow_spec(sp) for sp in args.arrow]
+        args.lines = [parse_line_spec(sp) for sp in args.line]
+        args.rects = [parse_rect_spec(sp) for sp in args.rect]
     except ValueError as ex:
         return fail(str(ex))
     svg, box = build_svg(series, x0, x1, y0, y1, args)
@@ -230,6 +289,10 @@ stdout 输出 JSON；错误走 stderr 且退出码非 0（0 成功 / 2 参数错
                          **({"r": m["r"]} if "r" in m else {}),
                          "label": m["label"]}
                         for m in args.marks]
+    if args.lines:
+        res["lines"] = len(args.lines)
+    if args.rects:
+        res["rects"] = len(args.rects)
     if args.arrows:
         res["arrows"] = [{"from": [round(a["x1"], 4), round(a["y1"], 4)],
                           "to": [round(a["x2"], 4), round(a["y2"], 4)]}

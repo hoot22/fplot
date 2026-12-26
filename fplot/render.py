@@ -72,6 +72,8 @@ def build_svg(series, x0, x1, y0, y1, opts):
                 o.append(f'<text x="{m-8}" y="{sy(y)+4:.2f}" text-anchor="end" '
                          f'fill="#69737a" font-size="11" {FONT}>{fmt(y)}</text>')
 
+    _draw_rects(o, opts.rects, sx, sy)
+
     # 断点判据：相邻两点在像素上跨越的距离超过画布短边的一半
     # 兼容 tan 的渐近线（两侧都是有限大数）和参数方程的奇点跳跃
     jump = min(pw, ph) * 0.5
@@ -89,6 +91,7 @@ def build_svg(series, x0, x1, y0, y1, opts):
             if len(run) > 1:
                 o.append(_path(run, color))
 
+    _draw_lines(o, opts.lines, sx, sy)
     _draw_arrows(o, opts.arrows, sx, sy)
     _draw_marks(o, opts.marks, sx, sy, pw, ph, top, m)
 
@@ -177,6 +180,30 @@ def _label(o, x, y, txt, col):
              f'font-weight="600" {FONT}>{txt}</text>')
     o.append(f'<text x="{x:.2f}" y="{y:.2f}" fill="{col}" font-size="11" '
              f'font-weight="600" {FONT}>{txt}</text>')
+
+
+def _draw_rects(o, rects, sx, sy):
+    """矩形/圆角矩形。X,Y 为左下角，w/h 为数据坐标宽高，r 为圆角像素。"""
+    for rc in rects:
+        left, right = sx(rc["x"]), sx(rc["x"] + rc["w"])
+        top, bottom = sy(rc["y"] + rc["h"]), sy(rc["y"])
+        o.append(f'<rect x="{left:.2f}" y="{top:.2f}" width="{right-left:.2f}" '
+                 f'height="{bottom-top:.2f}" rx="{rc.get("r", 0):.2f}" '
+                 f'fill="{rc.get("fill") or "none"}" stroke="{rc["stroke"]}" '
+                 f'stroke-width="{rc.get("width", 1.5)}" clip-path="url(#plot)"/>')
+
+
+def _draw_lines(o, lines, sx, sy):
+    """直线段，支持线宽与虚线（stroke-dasharray）。"""
+    for ln in lines:
+        x1, y1 = sx(ln["x1"]), sy(ln["y1"])
+        x2, y2 = sx(ln["x2"]), sy(ln["y2"])
+        dash = ln.get("dash")
+        dash_attr = f' stroke-dasharray="{dash[0]},{dash[1]}"' if dash else ""
+        cap = "butt" if dash else "round"
+        o.append(f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" '
+                 f'stroke="{ln["color"]}" stroke-width="{ln.get("width", 2)}" '
+                 f'stroke-linecap="{cap}"{dash_attr} clip-path="url(#plot)"/>')
 
 
 def _draw_arrows(o, arrows, sx, sy):

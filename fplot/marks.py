@@ -107,7 +107,7 @@ def find_crossings(series, x0, x1, max_marks):
 
 def parse_dot_spec(spec, kind):
     """解析 'x,y[,r[,label]]'。第三段是数字就当半径，否则当标签。"""
-    parts = [p.strip() for p in spec.split(",")]
+    parts = spec.split(",")     # 不 strip：保留标签内的空格（如 "A(a, hA)"）
     if len(parts) < 2:
         raise ValueError(f"--{kind} 需形如 x,y 或 x,y,半径,标签，收到 {spec!r}")
     try:
@@ -122,13 +122,20 @@ def parse_dot_spec(spec, kind):
             rest = rest[1:]
         except ValueError:
             pass
+    color = "#1d1d1f"
+    if len(rest) >= 2:          # 末位能解析成颜色就当颜色，否则算标签的一部分
+        try:
+            color = parse_color(rest[-1])
+            rest = rest[:-1]
+        except ValueError:
+            pass
     label = ",".join(rest).strip()
     if not (0 <= r <= 300):
         raise ValueError(f"--{kind} 半径须在 0~300 之间（0 表示只写文字不画点），收到 {r}")
     if r == 0:
         kind = "text"          # 纯文字：不画点
     return {"type": kind, "x": x, "y": y, "r": r,
-            "color": "#1d1d1f", "label": label}
+            "color": color, "label": label}
 
 
 def parse_arrow_spec(spec):
