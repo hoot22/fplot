@@ -3,7 +3,8 @@
 给 AI 调的函数图像生成器。零依赖（Python 标准库），产物是 SVG 纯文本 + stdout JSON。
 
 ```bash
-python3 fplot.py 'y=sin(x)/x' --domain -20:20 -o /tmp/a.svg --png
+pip install .                    # 安装后直接用 fplot 命令
+python3 -m fplot 'y=sin(x)/x' --domain -20:20 -o /tmp/a.svg --png   # 或用模块方式
 ```
 
 ## 表达式
@@ -63,6 +64,27 @@ stdout 只有 JSON，退出码 `0` 成功 / `2` 参数错 / `3` 产物非法或�
  "xrange": [-20, 20], "yrange": [-0.307, 1.066], "size": [760, 440],
  "marks": [{"type": "zero", "x": -1.732051, "y": 0.0, "label": "x=-1.732"}]}
 ```
+
+## 作为库使用
+
+```python
+import fplot
+
+fn = fplot.compile_fn("x^3-3*x", "x")          # 编译表达式
+segs = fplot.sample_explicit("x^3-3*x", -3, 3, 1200)
+zeros = fplot.find_zeros(segs, 10, fn)          # 零点（二分到机器精度）
+ext = fplot.find_extrema(segs, 10, fn)          # 极值
+```
+
+| 模块 | 职责 |
+|---|---|
+| `fplot.expr` | 表达式归一化、编译、类型识别 |
+| `fplot.sampling` | 四种表达式采样 → 数据坐标折线段 |
+| `fplot.view` | 坐标范围、刻度、数字格式化 |
+| `fplot.colors` | 颜色解析、调色板 |
+| `fplot.marks` | 零点/极值/交点检测，点与箭头解析 |
+| `fplot.render` | SVG 渲染 |
+| `fplot.cli` | 命令行入口 |
 
 ## 备注
 

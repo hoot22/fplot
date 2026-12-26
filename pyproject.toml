@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fplot"
+version = "0.2.0"
+description = "零依赖函数图像生成器：四种表达式、自动标注、示意图模式，为 AI 调用设计"
+readme = "README.md"
+requires-python = ">=3.9"
+keywords = ["math", "plot", "svg", "cli"]
+
+[project.scripts]
+fplot = "fplot.cli:main"
+
+[tool.setuptools]
+packages = ["fplot"]
